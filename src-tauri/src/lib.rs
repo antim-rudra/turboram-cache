@@ -12,7 +12,7 @@ use std::time::Duration;
 use sysinfo::System;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Manager, State, WindowEvent};
+use tauri::{Emitter, Manager, State, WindowEvent};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -1900,6 +1900,17 @@ struct UpdateInfo {
     update_available: bool,
     url: String,
     message: String,
+    notes: String,
+    asset_name: String,
+    asset_url: String,
+    asset_size: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct UpdateProgress {
+    downloaded: u64,
+    total: u64,
+    percent: f64,
 }
 
 fn parse_version(text: &str) -> Vec<u64> {
@@ -1945,6 +1956,21 @@ async fn check_update() -> Result<UpdateInfo, String> {
             .trim_start_matches('v')
             .to_string();
         let url = json["html_url"].as_str().unwrap_or("").to_string();
+        let notes = json["body"].as_str().unwrap_or("").to_string();
+        // Prefer the .msi asset so the in-app updater can install it.
+        let (asset_name, asset_url, asset_size) = json["assets"]
+            .as_array()
+            .and_then(|assets| {
+                assets.iter().find(|a| {
+                    a["name"].as_str().unwrap_or("").to_lowercase().ends_with(".msi")
+                })
+            })
+            .map(|a| (
+                a["name"].as_str().unwrap_or("").to_string(),
+                a["browser_download_url"].as_str().unwrap_or("").to_string(),
+                a["size"].as_u64().unwrap_or(0),
+            ))
+            .unwrap_or_default();
         let update_available = version_is_newer(&latest, &current);
         let message = if update_available {
             format!("Version {latest} is available. You have {current}.")
@@ -1957,7 +1983,91 @@ async fn check_update() -> Result<UpdateInfo, String> {
             update_available,
             url,
             message,
+            notes,
+            asset_name,
+            asset_url,
+            asset_size,
         })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+
+/// Download the update MSI inside the app (with progress events) and
+/// launch the Windows installer. Only this repo's release MSI URLs are
+/// accepted. Windows may still show UAC / SmartScreen during install —
+/// the UI says so honestly.
+#[tauri::command]
+async fn download_update(app: tauri::AppHandle, url: String, name: String) -> Result<String, String> {
+    if !url.starts_with(
+        "https://github.com/thisishpprinter-ux/turboram-cache/releases/download/",
+    ) || !url.to_lowercase().ends_with(".msi")
+    {
+        return Err("That update link is not from the official TurboRAM Cache releases.".into());
+    }
+    let safe_name: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    let file_name = if safe_name.to_lowercase().ends_with(".msi") && safe_name.len() > 4 {
+        safe_name
+    } else {
+        "TurboRAM-Cache-update.msi".to_string()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Read, Write};
+        let response = ureq::get(&url)
+            .set("User-Agent", "TurboRAM-Cache")
+            .call()
+            .map_err(|e| format!("Download failed (check your internet): {e}"))?;
+        let total: u64 = response
+            .header("Content-Length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join("TurboRAMCache-update");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join(&file_name);
+        let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+        let mut reader = response.into_reader();
+        let mut buf = [0u8; 65536];
+        let mut downloaded: u64 = 0;
+        let mut last_emit = std::time::Instant::now();
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("Download stopped: {e}"))?;
+            if n == 0 { break; }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            downloaded += n as u64;
+            if last_emit.elapsed() >= Duration::from_millis(150) {
+                last_emit = std::time::Instant::now();
+                let _ = app.emit("update-progress", UpdateProgress {
+                    downloaded, total,
+                    percent: if total > 0 { downloaded as f64 / total as f64 * 100.0 } else { 0.0 },
+                });
+            }
+        }
+        drop(file);
+        if downloaded == 0 || (total > 0 && downloaded < total) {
+            let _ = std::fs::remove_file(&path);
+            return Err("The download did not finish. Please try again.".into());
+        }
+        let _ = app.emit("update-progress", UpdateProgress {
+            downloaded, total: if total > 0 { total } else { downloaded }, percent: 100.0,
+        });
+        #[cfg(windows)]
+        {
+            std::process::Command::new("msiexec")
+                .arg("/i")
+                .arg(&path)
+                .spawn()
+                .map_err(|e| format!("Could not start the installer: {e}"))?;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = &path;
+            return Err("Updates install on Windows only.".into());
+        }
+        Ok("Installer started. Windows may ask for permission (UAC / SmartScreen) — choose Yes / Run anyway to finish updating.".to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2520,6 +2630,7 @@ pub fn run() {
             release_all,
             benchmark,
             check_update,
+            download_update,
             folder_stats,
             set_folder_enabled,
             get_metrics,
