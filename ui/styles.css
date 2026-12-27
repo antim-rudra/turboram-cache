@@ -9,6 +9,20 @@
   --spring:cubic-bezier(.34,1.56,.64,1);
 }
 *{box-sizing:border-box}
+/* Thin theme scrollbar (main window, tray panel, log, update notes) —
+   replaces the default white Windows bar */
+:root{color-scheme:dark}
+*{scrollbar-width:thin;scrollbar-color:rgba(201,79,46,.65) transparent}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{border-radius:999px;border:2px solid transparent;
+  background:linear-gradient(180deg,rgba(110,20,32,.85),rgba(201,79,46,.75) 55%,rgba(232,163,61,.65));
+  background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,#8f1d2c,#e8763d 55%,#f2c14e);
+  background-clip:padding-box}
+::-webkit-scrollbar-thumb:active{background:linear-gradient(180deg,#a83a20,#f2c14e);
+  background-clip:padding-box}
+::-webkit-scrollbar-corner{background:transparent}
 html,body{margin:0;height:100%}
 body{font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;color:var(--text);
   background:linear-gradient(160deg,#1a0705 0%,#240b08 38%,#1c0a10 72%,#12060a 100%);
