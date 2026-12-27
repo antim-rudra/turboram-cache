@@ -15,7 +15,7 @@ interface, honest measured numbers.
 ![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%202-orange)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-## Features (v0.7.2)
+## Features (v0.7.3)
 
 - **Smart Drive** — add a whole HDD (for example H:). The app indexes
   file names and sizes only (it never reads the whole drive), learns
@@ -63,11 +63,11 @@ interface, honest measured numbers.
   Monitor graphs (CPU, RAM, disk read/write, disk active %) are back
   and fixed. Settings gained an About & Help section.
 
-- **Lighter on CPU/GPU (v0.7.2)** — same liquid-glass look, far less
+- **Lighter on CPU/GPU (v0.7.3)** — same liquid-glass look, far less
   repainting: animations pause when the window is hidden or unfocused,
   Monitor graphs only update on the Monitor page, and refresh timers
   are gentler. No feature was removed.
-- **In-app updates (v0.7.2)** — the app checks GitHub Releases on
+- **In-app updates (v0.7.3)** — the app checks GitHub Releases on
   launch and from Settings, downloads the new `.msi` inside the app
   with progress, and starts the installer. Windows may still ask for
   permission (UAC / SmartScreen) during install.

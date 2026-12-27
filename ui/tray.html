@@ -56,10 +56,9 @@ document.getElementById("boostBtn").onclick = async () => {
   if (ok) { await invoke("ram_boost"); refresh(); }
 };
 document.getElementById("openBtn").onclick = async () => {
-  const main = await window.__TAURI__.webviewWindow.WebviewWindow.getByLabel("main");
-  if (main) { await main.show(); await main.setFocus(); }
-  const panel = window.__TAURI__.webviewWindow.getCurrentWebviewWindow();
-  await panel.hide();
+  // Rust command: JS window show/focus needs extra Tauri permissions and
+  // silently failed from the tray panel (v0.7.2 bug).
+  await invoke("open_main_window");
 };
 refresh();
 setInterval(refresh, 2000);

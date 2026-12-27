@@ -2579,6 +2579,22 @@ fn monitor_loop(state: AppState) {
     }
 }
 
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    if let Some(panel) = app.get_webview_window("tray") {
+        let _ = panel.hide();
+    }
+}
+
+#[tauri::command]
+fn open_main_window(app: tauri::AppHandle) {
+    show_main_window(&app);
+}
+
 pub fn run() {
     let state = AppState {
         inner: Arc::new(Mutex::new(Inner {
@@ -2605,10 +2621,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -2644,7 +2657,8 @@ pub fn run() {
             resume_cache,
             add_rule,
             remove_rule,
-            restart_as_admin
+            restart_as_admin,
+            open_main_window
         ])
         .setup(move |app| {
             setup_state.inner.lock().unwrap().app_handle = Some(app.handle().clone());
@@ -2700,7 +2714,7 @@ pub fn run() {
             }
             {
                 let mut inner = setup_state.inner.lock().unwrap();
-                log(&mut inner, "TurboRAM Cache v0.7.0 ready.");
+                log(&mut inner, "TurboRAM Cache v0.7.3 ready.");
             }
             // Honor --minimized (used by autostart): start in the tray.
             if std::env::args().any(|a| a == "--minimized") {
@@ -2760,12 +2774,7 @@ pub fn run() {
                     }
                 })
                 .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "open" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
-                    }
+                    "open" => show_main_window(app),
                     "start" => start_cache_inner(&tray_state, false),
                     "stop" => stop_cache_inner(&tray_state),
                     "quit" => app.exit(0),
