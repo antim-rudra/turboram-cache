@@ -1,4 +1,4 @@
-# Testing TurboRAM Cache v0.7.1 (simple steps)
+# Testing TurboRAM Cache v0.7.2 (simple steps)
 
 Do these clicks. Check the result each time.
 These tests run on your Windows PC. The maker cannot run Windows,

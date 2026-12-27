@@ -15,7 +15,7 @@ interface, honest measured numbers.
 ![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%202-orange)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-## Features (v0.7.1)
+## Features (v0.7.2)
 
 - **Smart Drive** — add a whole HDD (for example H:). The app indexes
   file names and sizes only (it never reads the whole drive), learns
@@ -55,13 +55,22 @@ interface, honest measured numbers.
 - **Logo** — the owner's chosen mark: a hard drive with a golden lightning
   bolt on deep red/orange. The app theme follows it in deeper,
   eye-friendly burgundy and gold shades.
-- **Liquid glass UI (v0.7.1)** — frosted translucent panels over an
+- **Liquid glass UI** — frosted translucent panels over an
   aurora background, specular edges, springy hover, and a slider for
   glass intensity. Smart and Manual now look and behave differently:
   Smart shows learning chips and Smart insights (files learned, opens
   remembered); Manual shows a RAM slider and explicit Start/Stop.
   Monitor graphs (CPU, RAM, disk read/write, disk active %) are back
   and fixed. Settings gained an About & Help section.
+
+- **Lighter on CPU/GPU (v0.7.2)** — same liquid-glass look, far less
+  repainting: animations pause when the window is hidden or unfocused,
+  Monitor graphs only update on the Monitor page, and refresh timers
+  are gentler. No feature was removed.
+- **In-app updates (v0.7.2)** — the app checks GitHub Releases on
+  launch and from Settings, downloads the new `.msi` inside the app
+  with progress, and starts the installer. Windows may still ask for
+  permission (UAC / SmartScreen) during install.
 
 ## 📥 Download
 
