@@ -28,6 +28,7 @@ const invoke = window.__TAURI__.core.invoke;
 const fmt = (b) => (b / 1073741824).toFixed(1) + " GB";
 let running = false, paused = false;
 async function refresh() {
+  if (document.hidden) return;
   try {
     const s = await invoke("get_status");
     running = s.running; paused = s.paused;
@@ -61,7 +62,7 @@ document.getElementById("openBtn").onclick = async () => {
   await panel.hide();
 };
 refresh();
-setInterval(refresh, 1000);
+setInterval(refresh, 2000);
 </script>
 </body>
 </html>

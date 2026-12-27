@@ -12,7 +12,7 @@
   <aside class="sidebar glass">
     <div class="brand">
       <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="6" y="18" width="36" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="3"/><path d="M13 21v7M20 21v7M27 21v7M34 21v7M11 31v5M17 31v5M23 31v5M29 31v5M35 31v5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M30 4a16 16 0 0 1 13 9" fill="none" stroke="#ffb020" stroke-width="3.5" stroke-linecap="round"/><path d="M43 6v8h-8" fill="none" stroke="#ffb020" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <div><strong>TurboRAM Cache</strong><span>v0.7.1</span></div>
+      <div><strong>TurboRAM Cache</strong><span>v0.7.2</span></div>
     </div>
     <nav aria-label="Main">
       <button class="nav active" data-page="home">
@@ -195,10 +195,21 @@
           <button id="updateBtn">Check for updates</button>
           <span id="updateText" class="muted"></span>
         </div>
+        <div id="updateBox" class="update-banner glass-soft hidden">
+          <strong id="updateTitle">Update available</strong>
+          <div class="notes" id="updateNotes"></div>
+          <div class="progress"><div id="updateBar"></div></div>
+          <p class="muted" id="updateStatus"></p>
+          <div class="row gap">
+            <button id="updateInstallBtn" class="primary">Download &amp; install update</button>
+            <button id="updateLaterBtn">Later</button>
+          </div>
+          <p class="muted">The update downloads inside the app. Windows may then ask for permission (UAC / SmartScreen) — choose Yes / Run anyway to finish.</p>
+        </div>
       </div>
       <div class="panel glass form about">
         <strong>About &amp; Help</strong>
-        <p><strong>TurboRAM Cache v0.7.1</strong> by <strong>Antim Rudra Ame</strong> (Bangladesh). Free and open source.</p>
+        <p><strong>TurboRAM Cache v0.7.2</strong> by <strong>Antim Rudra Ame</strong> (Bangladesh). Free and open source.</p>
         <div class="help-grid">
           <div><b>Smart mode</b><span>Add a drive; the app learns which files you open and keeps those in RAM. Loads when the PC is idle, pauses while the HDD is busy, skips SSDs.</span></div>
           <div><b>Manual mode</b><span>You choose drives/folders and RAM size, then press Start. Nothing loads until you say so.</span></div>

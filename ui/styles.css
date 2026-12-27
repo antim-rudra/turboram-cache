@@ -1,9 +1,9 @@
-/* TurboRAM Cache v0.7.1 — liquid glass, aurora, deep burgundy + gold, from owner's logo */
+/* TurboRAM Cache v0.7.2 — liquid glass, aurora, deep burgundy + gold, from owner's logo */
 :root{
   --accent:#e8a33d; --accent2:#c94f2e; --amber:#f2c14e;
   --text:#faf3ec; --muted:#c4a99b; --bad:#ff7a6b;
   --glass:.5;                 /* 0..1 from Settings slider */
-  --blur:calc(6px + 22px * var(--glass));
+  --blur:calc(4px + 14px * var(--glass));
   --tint:calc(.04 + .10 * var(--glass));
   --line:rgba(255,255,255,calc(.10 + .14 * var(--glass)));
   --spring:cubic-bezier(.34,1.56,.64,1);
@@ -14,7 +14,8 @@ body{font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;color:var(-
   background:linear-gradient(160deg,#1a0705 0%,#240b08 38%,#1c0a10 72%,#12060a 100%);
   overflow:hidden}
 .aurora{position:fixed;inset:0;pointer-events:none;overflow:hidden}
-.blob{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;will-change:transform}
+.blob{position:absolute;border-radius:50%;opacity:.5;contain:strict}
+body.paused-anim .blob,body.paused-anim .dot.on{animation-play-state:paused}
 .b1{width:34rem;height:34rem;left:-8rem;top:-12rem;background:radial-gradient(circle,#8f2a16b8,transparent 65%);animation:drift 22s ease-in-out infinite alternate}
 .b2{width:30rem;height:30rem;right:-10rem;top:-6rem;background:radial-gradient(circle,#6e1420b8,transparent 65%);animation:drift 27s ease-in-out infinite alternate-reverse}
 .b3{width:26rem;height:26rem;left:38%;bottom:-14rem;background:radial-gradient(circle,#a86a10a8,transparent 65%);animation:drift 31s ease-in-out infinite alternate}
@@ -24,8 +25,8 @@ body{font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;color:var(-
 /* Liquid glass surface */
 .glass{
   background:linear-gradient(155deg,rgba(255,255,255,calc(var(--tint) + .05)),rgba(255,255,255,calc(var(--tint) * .35)) 45%,rgba(255,255,255,calc(var(--tint) * .7)));
-  -webkit-backdrop-filter:blur(var(--blur)) saturate(1.7);
-  backdrop-filter:blur(var(--blur)) saturate(1.7);
+  -webkit-backdrop-filter:blur(var(--blur)) saturate(1.4);
+  backdrop-filter:blur(var(--blur)) saturate(1.4);
   border:1px solid var(--line);
   box-shadow:inset 0 1px 0 rgba(255,255,255,calc(.18 + .3 * var(--glass))),
              inset 0 -1px 0 rgba(255,255,255,.05),
@@ -33,7 +34,7 @@ body{font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;color:var(-
              0 18px 44px rgba(0,0,0,.42);
 }
 .glass-soft{background:rgba(255,255,255,calc(.03 + .05 * var(--glass)));border:1px solid var(--line);
-  -webkit-backdrop-filter:blur(calc(var(--blur) * .7)) saturate(1.5);backdrop-filter:blur(calc(var(--blur) * .7)) saturate(1.5)}
+}
 
 .sidebar{width:14rem;flex:0 0 14rem;padding:1.15rem .85rem;border:none;border-right:1px solid var(--line);
   border-radius:0;display:flex;flex-direction:column;gap:1.1rem}
@@ -61,7 +62,7 @@ main{flex:1;padding:1.4rem;overflow:auto;min-width:0}
 @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 h1{margin:.1rem 0;font-size:1.6rem}h2{font-size:1.1rem}
 .page-head p{color:var(--muted);margin:.2rem 0 1rem}
-.panel{border-radius:1.25rem;padding:1.05rem 1.15rem;margin-bottom:1rem}
+.panel{contain:layout paint;border-radius:1.25rem;padding:1.05rem 1.15rem;margin-bottom:1rem}
 
 /* Smart | Manual switch with sliding liquid thumb */
 .mode-switch{position:relative;display:flex;gap:.25rem;border-radius:999px;padding:.3rem;max-width:24rem;margin:0 auto}
@@ -94,13 +95,12 @@ h1{margin:.1rem 0;font-size:1.6rem}h2{font-size:1.1rem}
 .chips{display:flex;flex-wrap:wrap;gap:.45rem}
 .chip{display:inline-flex;align-items:center;gap:.35rem;padding:.28rem .7rem;border-radius:999px;font-size:.76rem;
   background:rgba(255,255,255,.06);border:1px solid var(--line);color:#cfe3d4;
-  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+}
 .chip.live{border-color:rgba(232,163,61,.5);color:#ffe3b0}
 .chip.warn{border-color:rgba(242,193,78,.55);color:#ffedbe}
 
 button{position:relative;overflow:hidden;background:linear-gradient(160deg,rgba(255,255,255,calc(.07 + .08 * var(--glass))),rgba(255,255,255,.03));
   color:var(--text);border:1px solid var(--line);border-radius:.8rem;padding:.55rem .95rem;font:inherit;cursor:pointer;
-  -webkit-backdrop-filter:blur(calc(var(--blur) * .6)) saturate(1.6);backdrop-filter:blur(calc(var(--blur) * .6)) saturate(1.6);
   box-shadow:inset 0 1px 0 rgba(255,255,255,calc(.14 + .22 * var(--glass))),0 6px 16px rgba(0,0,0,.28);
   transition:transform .25s var(--spring),background .15s ease,box-shadow .2s ease}
 button:hover{transform:translateY(-1.5px) scale(1.015);background:linear-gradient(160deg,rgba(255,255,255,calc(.12 + .1 * var(--glass))),rgba(255,255,255,.05))}
@@ -133,7 +133,7 @@ button:hover::after{opacity:1}
 .mini-list .why{color:var(--muted);white-space:nowrap}
 
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(16rem,1fr));gap:.9rem;margin-bottom:1rem}
-.card{border-radius:1.25rem;padding:1rem;display:flex;gap:.9rem;align-items:center;transition:transform .3s var(--spring)}
+.card{contain:layout paint;border-radius:1.25rem;padding:1rem;display:flex;gap:.9rem;align-items:center;transition:transform .3s var(--spring)}
 .card:hover{transform:translateY(-3px)}
 .card.off{opacity:.55}
 .card .ring{position:relative;width:4.2rem;height:4.2rem;flex:0 0 auto}
@@ -149,7 +149,7 @@ button:hover::after{opacity:1}
 .empty p{color:var(--muted);line-height:1.55;max-width:34rem;margin:.5rem auto 0}
 
 .graphs{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1rem;margin-bottom:.8rem}
-.graph-card{border-radius:1rem;padding:.8rem;background:rgba(255,255,255,.04);border:1px solid var(--line)}
+.graph-card{contain:layout paint;border-radius:1rem;padding:.8rem;background:rgba(255,255,255,.04);border:1px solid var(--line)}
 .graph-card span{color:var(--muted);font-size:.84rem}
 .graph-card b{color:#fff;font-size:1.02rem}
 .graphs canvas{width:100%;height:4rem;display:block;margin-top:.35rem}
@@ -172,3 +172,7 @@ code{background:rgba(255,255,255,.09);padding:.05rem .35rem;border-radius:.3rem}
 .help-grid span{color:var(--muted);font-size:.84rem;line-height:1.5}
 @media(max-width:44rem){.sidebar{width:4.4rem;flex-basis:4.4rem}.brand div,.side-status div,.nav{font-size:0}.nav{justify-content:center}main{padding:1rem}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.blob{animation:none}}
+
+.update-banner{border-radius:1rem;padding:.85rem 1rem;margin-bottom:1rem}
+.update-banner .notes{white-space:pre-wrap;max-height:9rem;overflow:auto;color:var(--muted);font-size:.84rem;line-height:1.5;margin:.5rem 0}
+.hidden{display:none!important}

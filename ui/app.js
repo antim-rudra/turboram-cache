@@ -14,14 +14,44 @@ function esc(text) {
   return d.innerHTML;
 }
 
-// Glass shine follows the mouse (intensity from Settings).
+// Glass shine follows the mouse on buttons only, throttled to one
+// update per animation frame (v0.7.2: this used to repaint large
+// panels on every pointermove and cost real CPU/GPU).
+let shineQueued = false, shineEvent = null;
 document.addEventListener("pointermove", (e) => {
-  const btn = e.target.closest("button,.card,.panel");
-  if (!btn) return;
-  const r = btn.getBoundingClientRect();
-  btn.style.setProperty("--mx", ((e.clientX - r.left) / r.width * 100) + "%");
-  btn.style.setProperty("--my", ((e.clientY - r.top) / r.height * 100) + "%");
+  shineEvent = e;
+  if (shineQueued) return;
+  shineQueued = true;
+  requestAnimationFrame(() => {
+    shineQueued = false;
+    const ev = shineEvent;
+    if (!ev || document.hidden) return;
+    const btn = ev.target.closest("button");
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    btn.style.setProperty("--mx", ((ev.clientX - r.left) / r.width * 100) + "%");
+    btn.style.setProperty("--my", ((ev.clientY - r.top) / r.height * 100) + "%");
+  });
+}, { passive: true });
+
+// Pause aurora/glow animation when the window is hidden or unfocused,
+// and skip all periodic refresh work while hidden (tray/minimized).
+function syncAnimPause() {
+  document.body.classList.toggle("paused-anim",
+    document.hidden || !document.hasFocus());
+}
+document.addEventListener("visibilitychange", () => {
+  syncAnimPause();
+  if (!document.hidden) { refreshStatus(); refreshMetrics(); }
 });
+window.addEventListener("blur", syncAnimPause);
+window.addEventListener("focus", () => { syncAnimPause(); refreshStatus(); });
+const activePage = () =>
+  document.querySelector(".page.active")?.id.replace("page-", "") || "home";
+const setText = (id, value) => {
+  const el = $(id);
+  if (el && el.textContent !== String(value)) el.textContent = value;
+};
 
 // Pages
 document.querySelectorAll(".nav").forEach((btn) => {
@@ -30,6 +60,7 @@ document.querySelectorAll(".nav").forEach((btn) => {
     document.querySelectorAll(".page").forEach((p) =>
       p.classList.toggle("active", p.id === "page-" + btn.dataset.page));
     if (btn.dataset.page === "home") refreshCards();
+    if (btn.dataset.page === "monitor") refreshMetrics();
   });
 });
 
@@ -129,6 +160,7 @@ $("addFolderBtn").addEventListener("click", async () => {
 });
 
 async function refreshCards() {
+  if (document.hidden) return;
   let cards = [];
   try { cards = await invoke("folder_stats"); } catch (e) { return; }
   const box = $("driveCards");
@@ -251,11 +283,55 @@ $("reportBtn").addEventListener("click", async () => {
     $("reportText").textContent = "Copied.";
   } catch (e) { $("reportText").textContent = report; }
 });
-$("updateBtn").addEventListener("click", async () => {
-  $("updateText").textContent = "Checking…";
-  try { $("updateText").textContent = await invoke("check_update"); }
-  catch (e) { $("updateText").textContent = "Update check failed: " + e; }
+let pendingUpdate = null;
+async function checkForUpdate(manual) {
+  if (manual) $("updateText").textContent = "Checking…";
+  try {
+    const info = await invoke("check_update");
+    if (info.update_available) {
+      pendingUpdate = info;
+      $("updateTitle").textContent =
+        `TurboRAM Cache ${info.latest} is available (you have ${info.current})`;
+      $("updateNotes").textContent = info.notes || "";
+      $("updateStatus").textContent = info.asset_url
+        ? `Installer: ${info.asset_name} (${(info.asset_size / 1048576).toFixed(1)} MB)`
+        : "No installer file was attached to this release yet.";
+      $("updateInstallBtn").disabled = !info.asset_url;
+      $("updateBox").classList.remove("hidden");
+      $("updateText").textContent = info.message;
+    } else if (manual) {
+      $("updateText").textContent = info.message;
+    }
+  } catch (e) {
+    if (manual) $("updateText").textContent = "Update check failed: " + e;
+  }
+}
+$("updateBtn").addEventListener("click", () => checkForUpdate(true));
+$("updateLaterBtn").addEventListener("click", () =>
+  $("updateBox").classList.add("hidden"));
+$("updateInstallBtn").addEventListener("click", async () => {
+  if (!pendingUpdate || !pendingUpdate.asset_url) return;
+  $("updateInstallBtn").disabled = true;
+  $("updateStatus").textContent = "Downloading update…";
+  try {
+    const msg = await invoke("download_update", {
+      url: pendingUpdate.asset_url, name: pendingUpdate.asset_name,
+    });
+    $("updateStatus").textContent = msg;
+  } catch (e) {
+    $("updateStatus").textContent = "Update failed: " + e;
+    $("updateInstallBtn").disabled = false;
+  }
 });
+try {
+  window.__TAURI__.event.listen("update-progress", (event) => {
+    const p = event.payload || {};
+    $("updateBar").style.width = Math.min(100, p.percent || 0) + "%";
+    $("updateStatus").textContent =
+      `Downloading update… ${Math.round(p.percent || 0)}%` +
+      (p.total ? ` (${(p.downloaded / 1048576).toFixed(1)} of ${(p.total / 1048576).toFixed(1)} MB)` : "");
+  });
+} catch (e) { /* events unavailable */ }
 $("benchBtn").addEventListener("click", async () => {
   $("benchText").textContent = "Testing (disk first, then RAM)…";
   try { $("benchText").textContent = await invoke("benchmark"); }
@@ -263,7 +339,9 @@ $("benchBtn").addEventListener("click", async () => {
   refreshStatus();
 });
 
+let lastListSig = "";
 async function refreshStatus() {
+  if (document.hidden) return;
   try { status = await invoke("get_status"); } catch (e) { return; }
   if (status.suggested_gb) suggestedGb = status.suggested_gb;
   const budget = (settings ? settings.cache_gb : 2) * GB;
@@ -319,17 +397,23 @@ async function refreshStatus() {
     ? "Smart knows " + learned + " files you open and keeps the best ones ready."
     : "Open your usual files for a day or two — Smart gets better the more it sees.";
   const most = status.most_used || [];
-  $("smartMost").innerHTML = most.slice(0, 4).map((m) =>
-    `<div><span class="path" title="${esc(m.path)}">${esc(m.path)}</span><span class="why">${esc(m.reason)}</span></div>`).join("");
-  $("noMost").style.display = most.length ? "none" : "block";
-  $("mostUsed").innerHTML = most.map((m) =>
-    `<li><span class="path" title="${esc(m.path)}">${esc(m.path)}</span>
-     <span class="why">${fmt(m.size)} · ${esc(m.reason)}</span></li>`).join("");
   const skipped = status.skipped_files || [];
-  $("noSkipped").style.display = skipped.length ? "none" : "block";
-  $("skippedFiles").innerHTML = skipped.map((s) =>
-    `<li><span class="path">${esc(s)}</span></li>`).join("");
-  $("log").textContent = (status.log || []).join("\n");
+  const logText = (status.log || []).join("\n");
+  const sig = JSON.stringify([most, skipped, logText.length,
+    logText.slice(-80)]);
+  if (sig !== lastListSig) {
+    lastListSig = sig;
+    $("smartMost").innerHTML = most.slice(0, 4).map((m) =>
+      `<div><span class="path" title="${esc(m.path)}">${esc(m.path)}</span><span class="why">${esc(m.reason)}</span></div>`).join("");
+    $("noMost").style.display = most.length ? "none" : "block";
+    $("mostUsed").innerHTML = most.map((m) =>
+      `<li><span class="path" title="${esc(m.path)}">${esc(m.path)}</span>
+       <span class="why">${fmt(m.size)} · ${esc(m.reason)}</span></li>`).join("");
+    $("noSkipped").style.display = skipped.length ? "none" : "block";
+    $("skippedFiles").innerHTML = skipped.map((s) =>
+      `<li><span class="path">${esc(s)}</span></li>`).join("");
+    setText("log", logText);
+  }
   if (status.last_speed_test) $("benchText").textContent = status.last_speed_test;
 }
 
@@ -363,7 +447,7 @@ function draw(id, data, max, color) {
   ctx.fillStyle = color; ctx.fill();
 }
 async function refreshMetrics() {
-  if (document.hidden) return;
+  if (document.hidden || activePage() !== "monitor") return;
   let m;
   try { m = await invoke("get_metrics"); } catch (e) { return; }
   const cpu = num(m.cpu_percent), ram = num(m.ram_percent);
@@ -393,7 +477,12 @@ async function refreshMetrics() {
   try { $("autostart").checked = await window.__TAURI__.autostart.isEnabled(); }
   catch (e) { /* plugin unavailable */ }
   refreshCards();
-  setInterval(refreshStatus, 2000);
-  setInterval(refreshMetrics, 1500);
-  setInterval(refreshCards, 15000);
+  syncAnimPause();
+  // v0.7.2: gentler timers; every refresh already skips hidden
+  // windows, and metrics only run on the Monitor page.
+  setInterval(refreshStatus, 3000);
+  setInterval(refreshMetrics, 2000);
+  setInterval(() => { if (activePage() === "home") refreshCards(); }, 30000);
+  // Quiet update check shortly after launch (no popup if offline).
+  setTimeout(() => checkForUpdate(false), 4000);
 })();
