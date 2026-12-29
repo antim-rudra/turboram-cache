@@ -183,4 +183,6 @@ Rust/Tauri code, and releases were created in pair-programming sessions.
 
 ## 📄 License
 
+Copyright (C) 2026 Antim Rudra Ame
+
 [GPL-3.0](LICENSE) — free to use and modify. You must credit **Antim Rudra Ame** as the original author, and if you share a modified version, it must stay open source under the same GPL-3.0 license.
