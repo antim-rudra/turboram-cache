@@ -651,7 +651,7 @@ fn save_usage_file(state: &AppState) {
 fn local_hour_dow() -> (usize, usize) {
     #[cfg(windows)]
     unsafe {
-        use windows::Win32::System::Time::GetLocalTime;
+        use windows::Win32::System::SystemInformation::GetLocalTime;
         let t = GetLocalTime();
         // SYSTEMTIME wDayOfWeek: 0=Sunday.
         return (t.wHour as usize, ((t.wDayOfWeek as usize) + 6) % 7);
