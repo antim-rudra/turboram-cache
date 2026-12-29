@@ -3,7 +3,7 @@ name = "turboram-cache"
 version = "0.8.0"
 edition = "2021"
 description = "TurboRAM Cache — RAM file cache for hard drives"
-license = "MIT"
+license = "GPL-3.0-only"
 
 [lib]
 name = "turboram_cache_lib"

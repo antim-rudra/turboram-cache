@@ -13,7 +13,7 @@ interface, honest measured numbers.
 
 ![Platform](https://img.shields.io/badge/platform-Windows-blue)
 ![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%202-orange)
-![License](https://img.shields.io/badge/license-MIT-green)
+![License](https://img.shields.io/badge/license-GPL--3.0-green)
 
 ## Features (v0.8.0)
 
@@ -183,4 +183,4 @@ Rust/Tauri code, and releases were created in pair-programming sessions.
 
 ## 📄 License
 
-[MIT](LICENSE) — free to use, modify, and share.
+[GPL-3.0](LICENSE) — free to use and modify. You must credit **Antim Rudra Ame** as the original author, and if you share a modified version, it must stay open source under the same GPL-3.0 license.
