@@ -8,8 +8,8 @@ hard drive open much faster on repeat opens. Built with **Rust + Tauri 2** by
 **Antim Rudra Ame** (Bangladesh). Small MSI installer, clean Windows 11 style
 interface, honest measured numbers.
 
-🌐 **Website:** https://thisishpprinter-ux.github.io/turboram-cache/
-⬇️ **Download:** https://github.com/thisishpprinter-ux/turboram-cache/releases/latest
+🌐 **Website:** https://antim-rudra.github.io/turboram-cache/
+⬇️ **Download:** https://github.com/antim-rudra/turboram-cache/releases/latest
 
 ![Platform](https://img.shields.io/badge/platform-Windows-blue)
 ![Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%202-orange)
@@ -95,9 +95,9 @@ interface, honest measured numbers.
 ## 📥 Download
 
 Grab the latest `.msi` installer from the
-[Releases page](https://github.com/thisishpprinter-ux/turboram-cache/releases),
+[Releases page](https://github.com/antim-rudra/turboram-cache/releases),
 or download the `TurboRAMCache-installers` artifact from the latest
-[Actions build](https://github.com/thisishpprinter-ux/turboram-cache/actions).
+[Actions build](https://github.com/antim-rudra/turboram-cache/actions).
 
 > The installer is not code-signed yet, so Windows SmartScreen may show a
 > warning. Click **More info → Run anyway**.

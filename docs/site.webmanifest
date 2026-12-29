@@ -8,7 +8,7 @@
   "theme_color": "#12060a",
   "icons": [
     {
-      "src": "https://raw.githubusercontent.com/thisishpprinter-ux/turboram-cache/main/src-tauri/icons/icon.png",
+      "src": "https://raw.githubusercontent.com/antim-rudra/turboram-cache/main/src-tauri/icons/icon.png",
       "sizes": "512x512",
       "type": "image/png"
     }

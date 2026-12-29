@@ -2232,7 +2232,7 @@ async fn check_update() -> Result<UpdateInfo, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let current = env!("CARGO_PKG_VERSION").to_string();
         let response = ureq::get(
-            "https://api.github.com/repos/thisishpprinter-ux/turboram-cache/releases/latest",
+            "https://api.github.com/repos/antim-rudra/turboram-cache/releases/latest",
         )
         .set("User-Agent", "TurboRAM-Cache")
         .call()
@@ -2291,7 +2291,7 @@ async fn check_update() -> Result<UpdateInfo, String> {
 #[tauri::command]
 async fn download_update(app: tauri::AppHandle, url: String, name: String) -> Result<String, String> {
     if !url.starts_with(
-        "https://github.com/thisishpprinter-ux/turboram-cache/releases/download/",
+        "https://github.com/antim-rudra/turboram-cache/releases/download/",
     ) || !url.to_lowercase().ends_with(".msi")
     {
         return Err("That update link is not from the official TurboRAM Cache releases.".into());

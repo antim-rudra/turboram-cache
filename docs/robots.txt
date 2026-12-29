@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://thisishpprinter-ux.github.io/turboram-cache/sitemap.xml
+Sitemap: https://antim-rudra.github.io/turboram-cache/sitemap.xml

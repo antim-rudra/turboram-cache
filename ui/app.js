@@ -149,10 +149,10 @@ $("manualGb").addEventListener("input", () => {
 });
 $("manualGb").addEventListener("change", saveSettings);
 $("websiteBtn").addEventListener("click", async () => {
-  try { await window.__TAURI__.opener.openUrl("https://thisishpprinter-ux.github.io/turboram-cache/"); } catch (e) {}
+  try { await window.__TAURI__.opener.openUrl("https://antim-rudra.github.io/turboram-cache/"); } catch (e) {}
 });
 $("githubBtn").addEventListener("click", async () => {
-  try { await window.__TAURI__.opener.openUrl("https://github.com/thisishpprinter-ux/turboram-cache"); } catch (e) {}
+  try { await window.__TAURI__.opener.openUrl("https://github.com/antim-rudra/turboram-cache"); } catch (e) {}
 });
 
 $("addDriveBtn").addEventListener("click", async () => {
