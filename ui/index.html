@@ -12,7 +12,7 @@
   <aside class="sidebar glass">
     <div class="brand">
       <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="6" y="18" width="36" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="3"/><path d="M13 21v7M20 21v7M27 21v7M34 21v7M11 31v5M17 31v5M23 31v5M29 31v5M35 31v5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M30 4a16 16 0 0 1 13 9" fill="none" stroke="#ffb020" stroke-width="3.5" stroke-linecap="round"/><path d="M43 6v8h-8" fill="none" stroke="#ffb020" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <div><strong>TurboRAM Cache</strong><span>v0.7.3</span></div>
+      <div><strong>TurboRAM Cache</strong><span>v0.8.0</span></div>
     </div>
     <nav aria-label="Main">
       <button class="nav active" data-page="home">
@@ -36,6 +36,12 @@
         <button id="modeManual" class="mode" role="tab">Manual</button>
       </div>
       <p id="smartLine" class="smart-line">Add a drive (for example H:) or a folder to begin.</p>
+      <div class="mode-switch glass" role="tablist" aria-label="Profile preset" style="max-width:520px">
+        <button class="mode profile-btn" data-profile="balanced">Balanced</button>
+        <button class="mode profile-btn" data-profile="gaming">Gaming &amp; Apps</button>
+        <button class="mode profile-btn" data-profile="media">Media &amp; Video</button>
+      </div>
+      <p id="profileLine" class="smart-line">Balanced: everyday files, one-time copies cannot push your usual files out.</p>
 
       <!-- SMART VIEW -->
       <div id="smartView" class="mode-view">
@@ -84,6 +90,8 @@
             <div class="insight"><strong id="hitFiles">0</strong><span>files ready in RAM</span></div>
           </div>
           <p class="muted" id="insightLine">Open your usual files for a day or two — Smart gets better the more it sees.</p>
+          <p class="muted" id="aiLine">AI is learning your file sequence.</p>
+          <p class="muted" id="hitLine">Cache hit rate: not measured yet (open files while the cache is ON).</p>
           <div id="smartMost" class="mini-list"></div>
         </div>
       </div>
@@ -162,6 +170,20 @@
         </label>
       </div>
       <div class="panel glass form">
+        <strong>SSD L2 staging cache (read-only copies)</strong>
+        <p class="muted">Hot files are copied to a folder on your fast SSD so the app remembers them across restarts. Originals are never changed, moved or deleted. This is not write-back caching: without a kernel driver, RAM preload still reads the original file.</p>
+        <label class="check"><input type="checkbox" id="l2Enabled"> Use SSD L2 staging</label>
+        <div class="row gap">
+          <input type="text" id="l2Folder" placeholder="Choose an SSD folder, e.g. C:\TurboRAM-L2" readonly>
+          <button id="l2Pick">Pick folder…</button>
+        </div>
+        <label>L2 size limit: <strong id="l2LimitVal">10 GB</strong>
+          <input type="range" id="l2Limit" min="1" max="100" step="1" value="10">
+        </label>
+        <div class="row gap"><button id="l2Clear">Clear L2 copies</button>
+        <span class="muted" id="l2Status">SSD L2 staging is off.</span></div>
+      </div>
+      <div class="panel glass form">
         <strong>Learning (which files you open)</strong>
         <p class="muted" id="learningText">—</p>
         <p class="muted">Learning uses Windows ETW file events and needs administrator rights. Without admin the cache still works, it just cannot learn. At Windows boot, learning needs admin again unless you restart as administrator.</p>
@@ -209,7 +231,7 @@
       </div>
       <div class="panel glass form about">
         <strong>About &amp; Help</strong>
-        <p><strong>TurboRAM Cache v0.7.3</strong> by <strong>Antim Rudra Ame</strong> (Bangladesh). Free and open source.</p>
+        <p><strong>TurboRAM Cache v0.8.0</strong> by <strong>Antim Rudra Ame</strong> (Bangladesh). Free and open source.</p>
         <div class="help-grid">
           <div><b>Smart mode</b><span>Add a drive; the app learns which files you open and keeps those in RAM. Loads when the PC is idle, pauses while the HDD is busy, skips SSDs.</span></div>
           <div><b>Manual mode</b><span>You choose drives/folders and RAM size, then press Start. Nothing loads until you say so.</span></div>
@@ -218,6 +240,9 @@
           <div><b>Pause &amp; Release all</b><span>Free RAM and file handles at once. Release before updating an app whose files are in RAM.</span></div>
           <div><b>RAM Boost</b><span>Asks background apps to release RAM. Apps you can see are never touched.</span></div>
           <div><b>Speed test</b><span>Reads one file from disk (unbuffered), then from RAM, and shows both times.</span></div>
+          <div><b>Profiles</b><span>Balanced for everyday files, Gaming &amp; Apps for games, Media &amp; Video for smooth playback with read-ahead. Each really changes what gets RAM first.</span></div>
+          <div><b>AI learning</b><span>On your PC only: learns file sequence, time of day and day of week, predicts what you may open next, and corrects itself when a prediction is unused.</span></div>
+          <div><b>SSD L2 staging</b><span>Read-only copies of hot files on your SSD, remembered across restarts. Originals untouched. No write-back, no kernel driver.</span></div>
           <div><b>Honest limits</b><span>File-level cache, not PrimoCache: no kernel driver, no block cache, no deferred write. A whole drive does not fit in RAM, and a file not in RAM opens at HDD speed. It will not fix a failing drive. Your files are never deleted, moved or changed.</span></div>
         </div>
         <div class="row gap">

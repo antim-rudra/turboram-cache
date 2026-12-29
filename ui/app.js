@@ -92,6 +92,17 @@ function renderMode() {
     $("manualGb").max = maxCacheGb;
   }
 }
+document.querySelectorAll(".profile-btn").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    settings = await invoke("set_profile", { profile: btn.dataset.profile });
+    renderProfile(); refreshStatus();
+  });
+});
+function renderProfile() {
+  const p = (settings && settings.profile) || "balanced";
+  document.querySelectorAll(".profile-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.profile === p));
+}
 $("modeSmart").addEventListener("click", () => setMode("smart"));
 $("modeManual").addEventListener("click", () => setMode("manual"));
 
@@ -244,7 +255,12 @@ function renderSettings() {
   $("glassVal").textContent = ($("glassIntensity").value) + "%";
   document.documentElement.style.setProperty("--glass",
     ($("glassIntensity").value / 100).toString());
+  $("l2Enabled").checked = !!settings.l2_enabled;
+  $("l2Folder").value = settings.l2_folder || "";
+  $("l2Limit").value = settings.l2_limit_gb || 10;
+  $("l2LimitVal").textContent = ($("l2Limit").value) + " GB";
   renderMode();
+  renderProfile();
   renderRules();
 }
 async function saveSettings() {
@@ -252,6 +268,9 @@ async function saveSettings() {
   settings.auto_cache = $("autoCache").checked;
   settings.learning = $("learning").checked;
   settings.glass_intensity = parseInt($("glassIntensity").value, 10);
+  settings.l2_enabled = $("l2Enabled").checked;
+  settings.l2_folder = $("l2Folder").value;
+  settings.l2_limit_gb = parseFloat($("l2Limit").value);
   await invoke("save_settings", { settings });
 }
 $("cacheGb").addEventListener("input", () => {
@@ -271,6 +290,18 @@ $("autostart").addEventListener("change", async () => {
     if ($("autostart").checked) await window.__TAURI__.autostart.enable();
     else await window.__TAURI__.autostart.disable();
   } catch (e) { /* plugin unavailable */ }
+});
+$("l2Enabled").addEventListener("change", saveSettings);
+$("l2Limit").addEventListener("input", () =>
+  $("l2LimitVal").textContent = $("l2Limit").value + " GB");
+$("l2Limit").addEventListener("change", saveSettings);
+$("l2Pick").addEventListener("click", async () => {
+  const picked = await pickFolder("Choose an SSD folder for L2 staging copies");
+  if (picked) { $("l2Folder").value = picked; $("l2Enabled").checked = true; saveSettings(); }
+});
+$("l2Clear").addEventListener("click", async () => {
+  $("l2Status").textContent = await invoke("clear_l2");
+  refreshStatus();
 });
 $("adminBtn").addEventListener("click", async () => {
   try { await invoke("restart_as_admin"); }
@@ -393,6 +424,12 @@ async function refreshStatus() {
   $("chipLearning").className = "chip " + (learningOn ? "live" : "warn");
   $("learnChip").textContent = learned >= 20 ? "Knows your habits" : "Still learning";
   $("learnChip").className = "chip " + (learned >= 20 ? "live" : "warn");
+  if (status.profile_line) $("profileLine").textContent = status.profile_line;
+  if (status.ai_line) $("aiLine").textContent = status.ai_line;
+  $("hitLine").textContent = status.hit_rate == null
+    ? "Cache hit rate: not measured yet (open files while the cache is ON)."
+    : `Cache hit rate: ${status.hit_rate.toFixed(0)}% (${status.hits} hits, ${status.misses} misses) · estimated time saved ~${Math.round(status.time_saved_est_sec || 0)}s (estimate)`;
+  if (status.l2_status) $("l2Status").textContent = status.l2_status;
   $("insightLine").textContent = learned >= 20
     ? "Smart knows " + learned + " files you open and keeps the best ones ready."
     : "Open your usual files for a day or two — Smart gets better the more it sees.";

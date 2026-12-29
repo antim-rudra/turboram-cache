@@ -652,6 +652,257 @@ pub fn index_folder(
     out
 }
 
+// ---------- v0.8: profiles, AI learning, hit stats, L2 staging ----------
+
+/// Profile preset behaviour. Visibly different: file-size ceiling,
+/// admission strictness, media read-ahead and score shaping.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProfileParams {
+    pub name: &'static str,
+    pub max_file_mb: u64,
+    pub admission_opens: u32,
+    pub media_readahead_mb: u64,
+    pub lfu_weight: f64,
+    pub status_line: &'static str,
+}
+
+pub fn profile_params(profile: &str) -> ProfileParams {
+    match profile {
+        "gaming" | "game" => ProfileParams {
+            name: "gaming", max_file_mb: 1024, admission_opens: 1,
+            media_readahead_mb: 16, lfu_weight: 0.65,
+            status_line: "Gaming & Apps: game/app files first, bigger files allowed, quick to learn new games.",
+        },
+        "media" => ProfileParams {
+            name: "media", max_file_mb: 4096, admission_opens: 1,
+            media_readahead_mb: 64, lfu_weight: 0.35,
+            status_line: "Media & Video: video/music first, read-ahead keeps playback smooth, huge files are partly cached.",
+        },
+        _ => ProfileParams {
+            name: "balanced", max_file_mb: 512, admission_opens: 2,
+            media_readahead_mb: 32, lfu_weight: 0.5,
+            status_line: "Balanced: everyday files, one-time copies cannot push your usual files out.",
+        },
+    }
+}
+
+pub fn is_media_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(),
+        Some("mkv"|"mp4"|"avi"|"mov"|"webm"|"mp3"|"flac"|"wav"|"m4a"|"ogg")
+    )
+}
+
+/// LFU + LRU blended score with a self-tuning weight (0..1 = LFU share).
+/// `feedback` is the online-learning adjustment (-0.3..0.3): predictions
+/// that were used raise it, unused predictions lower it.
+pub fn blended_score(opens: u32, last_seen_unix: Option<u64>, size: u64,
+                     now_unix: u64, is_hdd: bool, lfu_weight: f64, feedback: f64) -> f64 {
+    let w = lfu_weight.clamp(0.0, 1.0);
+    let lfu = (1.0 + opens as f64).ln() * 14.0;
+    let lru = match last_seen_unix {
+        Some(t) => 14.0 * 0.5_f64.powf(now_unix.saturating_sub(t) as f64 / 86_400.0 / 14.0),
+        None => 0.5,
+    };
+    let size_mb = size as f64 / 1048576.0;
+    let penalty = if is_hdd { (1.0 + size_mb).powf(0.6) } else { (1.0 + size_mb).sqrt() };
+    let drive = if is_hdd { 1.0 } else { 0.35 };
+    (w * lfu + (1.0 - w) * lru) / penalty * drive * (1.0 + feedback.clamp(-0.3, 0.3))
+}
+
+/// Scan-resistant admission: in Smart mode a file must have been opened
+/// at least `admission_opens` times (or be always-keep) to take RAM from
+/// proven files. Unknown files may only fill leftover budget.
+pub fn admitted(opens: u32, admission_opens: u32, always_keep: bool) -> bool {
+    always_keep || opens >= admission_opens.max(1)
+}
+
+/// Two-tier selection: admitted files first by score, then (only with
+/// leftover budget) unproven files. One-time large copies/scans therefore
+/// cannot evict hot files.
+pub fn select_tiered(candidates: Vec<FileCandidate>, limit_bytes: u64,
+                     admission_opens: u32, always: &dyn Fn(&Path) -> bool)
+    -> (Vec<FileCandidate>, Vec<SkippedFile>) {
+    let (mut hot, mut cold): (Vec<_>, Vec<_>) = candidates.into_iter()
+        .partition(|c| admitted(c.access_count, admission_opens, always(&c.path)));
+    let by_score = |a: &FileCandidate, b: &FileCandidate|
+        b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal);
+    hot.sort_by(by_score); cold.sort_by(by_score);
+    let mut picked = Vec::new(); let mut skipped = Vec::new(); let mut total = 0u64;
+    for c in hot.into_iter().chain(cold) {
+        if total + c.size <= limit_bytes { total += c.size; picked.push(c); }
+        else { skipped.push(SkippedFile { path: c.path, size: c.size,
+            reason: "budget full (lower priority)".into() }); }
+    }
+    (picked, skipped)
+}
+
+/// Real measured hit/miss counters (opens observed while running).
+#[derive(Debug, Clone, Default)]
+pub struct HitStats {
+    pub hits: u64, pub misses: u64, pub hit_bytes: u64, pub total_bytes: u64,
+}
+impl HitStats {
+    pub fn record(&mut self, was_cached: bool, size: u64) {
+        self.total_bytes += size;
+        if was_cached { self.hits += 1; self.hit_bytes += size; } else { self.misses += 1; }
+    }
+    /// None until at least one open was measured — never invent a rate.
+    pub fn hit_rate(&self) -> Option<f64> {
+        let n = self.hits + self.misses;
+        if n == 0 { None } else { Some(self.hits as f64 / n as f64 * 100.0) }
+    }
+    /// Rough estimate only: hit bytes at an assumed HDD 80 MB/s.
+    pub fn time_saved_estimate_sec(&self) -> f64 {
+        self.hit_bytes as f64 / (80.0 * 1048576.0)
+    }
+}
+
+/// Markov next-file prediction: learns "after A, B usually opens".
+#[derive(Debug, Clone, Default)]
+pub struct SequenceModel {
+    pub transitions: HashMap<String, HashMap<String, u32>>,
+}
+impl SequenceModel {
+    pub fn record(&mut self, prev: &str, next: &str) {
+        if prev == next || prev.is_empty() || next.is_empty() { return; }
+        *self.transitions.entry(prev.to_string()).or_default()
+            .entry(next.to_string()).or_insert(0) += 1;
+        // Keep the model tiny: cap predecessors and successors.
+        if self.transitions.len() > 2000 {
+            if let Some(k) = self.transitions.keys().next().cloned() {
+                self.transitions.remove(&k);
+            }
+        }
+    }
+    /// Predicted next files with probabilities, best first.
+    pub fn predict(&self, prev: &str) -> Vec<(String, f64)> {
+        let Some(map) = self.transitions.get(prev) else { return Vec::new() };
+        let total: u32 = map.values().sum();
+        if total == 0 { return Vec::new() }
+        let mut out: Vec<(String, f64)> = map.iter()
+            .map(|(k, v)| (k.clone(), *v as f64 / total as f64)).collect();
+        out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        out.truncate(5);
+        out
+    }
+}
+
+/// Affinity of a file for the current hour/day from its open history.
+/// hours[24], dow[7] counts; returns 0..1.
+pub fn time_affinity(hours: &[u32; 24], dow: &[u32; 7], hour: usize, day: usize) -> f64 {
+    let total: u32 = hours.iter().sum();
+    if total == 0 { return 0.0 }
+    let h = hours[hour.min(23)] as f64 / total as f64;
+    let dtotal: u32 = dow.iter().sum();
+    let d = if dtotal == 0 { 0.0 } else { dow[day.min(6)] as f64 / dtotal as f64 };
+    (h * 0.7 + d * 0.3).clamp(0.0, 1.0)
+}
+
+/// Online feedback adjustment, bounded so it can never dominate.
+pub fn feedback_adjust(current: f64, prediction_used: bool) -> f64 {
+    let delta = if prediction_used { 0.02 } else { -0.01 };
+    (current + delta).clamp(-0.3, 0.3)
+}
+
+/// Sample hash (head+middle+tail) for duplicate detection without
+/// reading whole large files. FNV-1a; not cryptographic.
+pub fn sample_hash(path: &Path, size: u64) -> Option<u64> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = File::open(path).ok()?;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut mix = |bytes: &[u8]| {
+        for b in bytes { hash ^= *b as u64; hash = hash.wrapping_mul(0x100000001b3); }
+    };
+    mix(&size.to_le_bytes());
+    let chunk = 64 * 1024u64;
+    for offset in [0, size.saturating_sub(chunk) / 2, size.saturating_sub(chunk)] {
+        if f.seek(SeekFrom::Start(offset)).is_err() { return None }
+        let mut buf = vec![0u8; chunk.min(size.max(1)) as usize];
+        let n = f.read(&mut buf).ok()?;
+        mix(&buf[..n]);
+    }
+    Some(hash)
+}
+
+/// Drop duplicate contents (same size + sample hash), keeping the
+/// highest-scored copy. Only same-size files are hashed, capped work.
+pub fn dedupe_candidates(mut candidates: Vec<FileCandidate>) -> Vec<FileCandidate> {
+    candidates.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    let mut seen: HashSet<(u64, u64)> = HashSet::new();
+    let mut sizes: HashMap<u64, usize> = HashMap::new();
+    for c in &candidates { *sizes.entry(c.size).or_insert(0) += 1; }
+    let mut hashed = 0usize;
+    candidates.retain(|c| {
+        if c.size < 1024 * 1024 || sizes.get(&c.size).copied().unwrap_or(0) < 2 || hashed >= 500 {
+            return true;
+        }
+        hashed += 1;
+        match sample_hash(&c.path, c.size) {
+            Some(h) => seen.insert((c.size, h)),
+            None => true,
+        }
+    });
+    candidates
+}
+
+/// Partial-cache ranges for a large media file: head (fast start) plus
+/// a window around the last seek position if known.
+pub fn partial_ranges(size: u64, head_mb: u64, seek_offset: Option<u64>) -> Vec<(u64, u64)> {
+    let head = (head_mb * 1024 * 1024).min(size);
+    let mut out = vec![(0, head)];
+    if let Some(off) = seek_offset {
+        if off > head && off < size {
+            out.push((off, head.min(size - off)));
+        }
+    }
+    out
+}
+
+/// Read only the given ranges (media read-ahead / partial warm).
+pub fn warm_ranges(path: &Path, ranges: &[(u64, u64)], cancel: &AtomicBool) -> u64 {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut f) = File::open(path) else { return 0 };
+    let mut total = 0u64;
+    let mut buf = vec![0u8; 1024 * 1024];
+    for (offset, len) in ranges {
+        if cancel.load(Ordering::Relaxed) { break }
+        if f.seek(SeekFrom::Start(*offset)).is_err() { continue }
+        let mut left = *len;
+        while left > 0 && !cancel.load(Ordering::Relaxed) {
+            let want = (buf.len() as u64).min(left) as usize;
+            match f.read(&mut buf[..want]) {
+                Ok(0) => break,
+                Ok(n) => { total += n as u64; left -= n as u64; }
+                Err(_) => break,
+            }
+        }
+    }
+    total
+}
+
+/// Sort picked files by path so HDD loading follows folder order
+/// instead of jumping around the disk by score.
+pub fn sort_for_hdd(files: &mut [FileCandidate]) {
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+}
+
+/// L2 staging copy file name: stable hash of the source path.
+pub fn l2_file_name(source: &Path) -> String {
+    let text = source.to_string_lossy().to_lowercase();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in text.as_bytes() { hash ^= *b as u64; hash = hash.wrapping_mul(0x100000001b3); }
+    let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("bin");
+    format!("{hash:016x}.{ext}")
+}
+
+/// An L2 copy is valid only if size and source mtime still match.
+pub fn l2_copy_valid(copy_size: u64, recorded_size: u64,
+                     recorded_mtime: u64, source_mtime: u64) -> bool {
+    copy_size == recorded_size && recorded_size > 0 && recorded_mtime == source_mtime
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -966,6 +1217,96 @@ mod tests {
         config.exclude_patterns.clear();
         let found = scan_folder(&dir, &config, &UsageTracker::new());
         assert_eq!(found.len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    #[test]
+    fn v08_profiles_differ() {
+        assert_ne!(profile_params("balanced").max_file_mb, profile_params("gaming").max_file_mb);
+        assert!(profile_params("media").media_readahead_mb > profile_params("balanced").media_readahead_mb);
+        assert_eq!(profile_params("unknown").name, "balanced");
+        assert!(is_media_file(Path::new("H:\\Movies\\a.MKV")));
+        assert!(!is_media_file(Path::new("H:\\Docs\\a.pdf")));
+    }
+
+    #[test]
+    fn v08_scan_resistant_tiered_selection() {
+        // One huge unproven copy must not evict proven hot files.
+        let mut hot = candidate("hot.bin", 400, 5.0); hot.access_count = 10;
+        let mut hot2 = candidate("hot2.bin", 400, 4.0); hot2.access_count = 3;
+        let cold = candidate("copy.bin", 900, 99.0); // high score, never opened
+        let (picked, _) = select_tiered(vec![cold, hot, hot2], 1000, 2, &|_| false);
+        let names: Vec<_> = picked.iter().map(|f| f.path.to_string_lossy().to_string()).collect();
+        assert!(names.contains(&"hot.bin".to_string()));
+        assert!(names.contains(&"hot2.bin".to_string()));
+        assert!(!names.contains(&"copy.bin".to_string()));
+        assert!(admitted(0, 2, true));
+        assert!(!admitted(1, 2, false));
+    }
+
+    #[test]
+    fn v08_hit_stats_honest() {
+        let mut h = HitStats::default();
+        assert!(h.hit_rate().is_none());
+        h.record(true, 80 * 1048576);
+        h.record(false, 10);
+        assert_eq!(h.hit_rate(), Some(50.0));
+        assert!((h.time_saved_estimate_sec() - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn v08_sequence_and_time_ai() {
+        let mut m = SequenceModel::default();
+        for _ in 0..3 { m.record("a", "b"); }
+        m.record("a", "c");
+        let pred = m.predict("a");
+        assert_eq!(pred[0].0, "b");
+        assert!(pred[0].1 > 0.7);
+        assert!(m.predict("zzz").is_empty());
+        let mut hours = [0u32; 24]; hours[21] = 10;
+        let mut dow = [0u32; 7]; dow[5] = 10;
+        assert!(time_affinity(&hours, &dow, 21, 5) > 0.9);
+        assert_eq!(time_affinity(&hours, &dow, 3, 1), 0.0);
+        assert!(feedback_adjust(0.0, true) > 0.0);
+        assert!(feedback_adjust(0.0, false) < 0.0);
+        assert!(feedback_adjust(0.3, true) <= 0.3);
+    }
+
+    #[test]
+    fn v08_blended_lfu_lru() {
+        let now = 1_800_000_000u64;
+        let frequent_old = blended_score(50, Some(now - 30 * 86_400), 1048576, now, true, 0.9, 0.0);
+        let recent_rare = blended_score(1, Some(now), 1048576, now, true, 0.9, 0.0);
+        assert!(frequent_old > recent_rare); // LFU-heavy weight
+        let recent_rare_lru = blended_score(1, Some(now), 1048576, now, true, 0.1, 0.0);
+        let frequent_old_lru = blended_score(50, Some(now - 30 * 86_400), 1048576, now, true, 0.1, 0.0);
+        assert!(recent_rare_lru > frequent_old_lru); // LRU-heavy weight flips it
+    }
+
+    #[test]
+    fn v08_partial_duplicate_l2() {
+        let ranges = partial_ranges(4 * 1024 * 1048576, 64, Some(2 * 1024 * 1048576));
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0], (0, 64 * 1048576));
+        assert_eq!(partial_ranges(100, 64, None), vec![(0, 100)]);
+        assert!(l2_copy_valid(100, 100, 5, 5));
+        assert!(!l2_copy_valid(99, 100, 5, 5));
+        assert!(!l2_copy_valid(100, 100, 5, 6));
+        assert_eq!(l2_file_name(Path::new("H:\\A\\movie.mkv")),
+                   l2_file_name(Path::new("h:\\a\\movie.mkv")));
+        // Duplicate contents: keep one copy.
+        let dir = std::env::temp_dir().join("turboram-dup-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = vec![9u8; 2 * 1048576];
+        std::fs::write(dir.join("one.bin"), &data).unwrap();
+        std::fs::write(dir.join("two.bin"), &data).unwrap();
+        let mut a = candidate(dir.join("one.bin").to_str().unwrap(), data.len() as u64, 5.0);
+        a.path = dir.join("one.bin");
+        let mut b = candidate("x", data.len() as u64, 4.0);
+        b.path = dir.join("two.bin");
+        let kept = dedupe_candidates(vec![a, b]);
+        assert_eq!(kept.len(), 1);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(warm_ranges(&dir.join("one.bin"), &[(0, 1048576)], &cancel), 1048576);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
