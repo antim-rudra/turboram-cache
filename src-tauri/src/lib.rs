@@ -1,8 +1,10 @@
 use cache_engine::{
-    benchmark_read, effective_available, index_folder, is_dangerous_folder, is_protected_path,
-    pressure_cooldown_elapsed, profile_preset, protected_pids, prune_usage, safe_budget,
-    scan_folder_detailed, select_with_skipped, smart_score, suggested_cache_bytes, warm_files,
-    CacheConfig, Generation, RuleSet, UsageRecord, UsageTracker,
+    benchmark_read, blended_score, dedupe_candidates, effective_available, feedback_adjust,
+    index_folder, is_dangerous_folder, is_media_file, is_protected_path, l2_copy_valid,
+    l2_file_name, partial_ranges, pressure_cooldown_elapsed, profile_params, protected_pids,
+    safe_budget, scan_folder_detailed, select_tiered, sort_for_hdd, suggested_cache_bytes,
+    time_affinity, warm_files, warm_ranges, CacheConfig, Generation, HitStats, RuleSet,
+    SequenceModel, UsageTracker,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -36,6 +38,10 @@ pub struct Settings {
     pub never_cache: Vec<String>,
     /// Learn file usage with ETW (needs administrator).
     pub learning: bool,
+    /// v0.8 SSD L2 staging cache (read-only copies on a fast drive).
+    pub l2_enabled: bool,
+    pub l2_folder: String,
+    pub l2_limit_gb: f64,
 }
 
 impl Default for Settings {
@@ -55,6 +61,9 @@ impl Default for Settings {
             always_keep: Vec::new(),
             never_cache: Vec::new(),
             learning: true,
+            l2_enabled: false,
+            l2_folder: String::new(),
+            l2_limit_gb: 10.0,
         }
     }
 }
@@ -91,6 +100,19 @@ pub struct Status {
     pub suggested_gb: f64,
     pub learned_files: usize,
     pub total_opens: u64,
+    // v0.8
+    pub profile: String,
+    pub profile_line: String,
+    pub hit_rate: Option<f64>,
+    pub hits: u64,
+    pub misses: u64,
+    pub time_saved_est_sec: f64,
+    pub l2_files: usize,
+    pub l2_bytes: u64,
+    pub l2_status: String,
+    pub predicted_next: Vec<String>,
+    pub ai_line: String,
+    pub partial_files: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -106,6 +128,10 @@ pub struct MostUsed {
 struct UsageEntrySer {
     opens: u32,
     last_seen: u64,
+    #[serde(default)]
+    hours: [u32; 24],
+    #[serde(default)]
+    dow: [u32; 7],
 }
 
 struct Inner {
@@ -116,6 +142,11 @@ struct Inner {
     reasons: std::collections::HashMap<PathBuf, String>,
     usage: std::collections::HashMap<String, UsageEntrySer>,
     app_handle: Option<tauri::AppHandle>,
+    sequence: SequenceModel,
+    last_opened: Option<String>,
+    predicted: std::collections::HashSet<String>,
+    feedback: f64,
+    hit_stats: HitStats,
 }
 
 /// A file kept resident in RAM through a read-only memory-mapped view.
@@ -261,6 +292,13 @@ fn get_status(state: State<AppState>) -> Status {
     inner.status.learned_files = inner.usage.len();
     inner.status.total_opens = inner.usage.values().map(|u| u.opens as u64).sum();
     inner.status.is_admin = is_admin();
+    let pp = profile_params(&inner.settings.profile);
+    inner.status.profile = pp.name.to_string();
+    inner.status.profile_line = pp.status_line.to_string();
+    inner.status.hit_rate = inner.hit_stats.hit_rate();
+    inner.status.hits = inner.hit_stats.hits;
+    inner.status.misses = inner.hit_stats.misses;
+    inner.status.time_saved_est_sec = inner.hit_stats.time_saved_estimate_sec();
     if inner.status.learning_status.is_empty() {
         inner.status.learning_status = learning_status_text(&inner.settings);
     }
@@ -609,15 +647,81 @@ fn save_usage_file(state: &AppState) {
     }
 }
 
+/// Local (hour 0-23, day-of-week 0=Mon) for time-of-day learning.
+fn local_hour_dow() -> (usize, usize) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Time::GetLocalTime;
+        let t = GetLocalTime();
+        // SYSTEMTIME wDayOfWeek: 0=Sunday.
+        return (t.wHour as usize, ((t.wDayOfWeek as usize) + 6) % 7);
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = now_unix();
+        (((secs / 3600) % 24) as usize, (((secs / 86_400) + 3) % 7) as usize)
+    }
+}
+
 fn record_usage(state: &AppState, path: &str) {
     let key = path.to_lowercase();
+    let (hour, dow) = local_hour_dow();
     {
         let mut inner = state.inner.lock().unwrap();
+        // Honest hit/miss: only count opens inside enabled sources
+        // while the cache is running, and never count our own reads
+        // (ETW ignores our PID; this is a user-open event).
+        if inner.status.running {
+            let in_source = enabled_sources(&inner.settings)
+                .iter().any(|(root, _)| key.starts_with(&root.to_lowercase()));
+            if in_source {
+                let was_cached = inner.cached_paths.iter()
+                    .any(|p| p.to_string_lossy().to_lowercase() == key);
+                let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                inner.hit_stats.record(was_cached, size);
+            }
+        }
+        // Online feedback: was this open one we predicted?
+        if !inner.predicted.is_empty() {
+            let used = inner.predicted.contains(&key);
+            inner.feedback = feedback_adjust(inner.feedback, used);
+        }
+        // Sequence learning: previous file -> this file.
+        if let Some(prev) = inner.last_opened.clone() {
+            inner.sequence.record(&prev, &key);
+        }
+        let predictions = inner.sequence.predict(&key);
+        inner.predicted = predictions.iter().map(|(p, _)| p.clone()).collect();
+        inner.status.predicted_next = predictions.iter()
+            .map(|(p, prob)| format!("{} ({:.0}%)",
+                Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.clone()), prob * 100.0))
+            .collect();
+        inner.status.ai_line = if predictions.is_empty() {
+            "AI is learning your file sequence.".to_string()
+        } else {
+            format!("AI predicts you may open next: {}",
+                inner.status.predicted_next.join(", "))
+        };
+        inner.last_opened = Some(key.clone());
         let entry = inner.usage.entry(key).or_default();
         entry.opens = entry.opens.saturating_add(1);
         entry.last_seen = now_unix();
+        entry.hours[hour.min(23)] = entry.hours[hour.min(23)].saturating_add(1);
+        entry.dow[dow.min(6)] = entry.dow[dow.min(6)].saturating_add(1);
     }
     save_usage_file(state);
+    save_sequence_file(state);
+}
+
+fn save_sequence_file(state: &AppState) {
+    if let Some(path) = state.usage_path.lock().unwrap().clone() {
+        let seq_path = path.with_file_name("sequence.json");
+        let transitions = state.inner.lock().unwrap().sequence.transitions.clone();
+        if let Ok(json) = serde_json::to_string(&transitions) {
+            let _ = std::fs::write(seq_path, json);
+        }
+    }
 }
 
 #[tauri::command]
@@ -736,6 +840,147 @@ fn set_mode(state: State<AppState>, mode: String) -> Settings {
         }
     }
     settings
+}
+
+#[tauri::command]
+fn set_profile(state: State<AppState>, profile: String) -> Settings {
+    let settings = {
+        let mut inner = state.inner.lock().unwrap();
+        let pp = profile_params(&profile);
+        inner.settings.profile = pp.name.to_string();
+        inner.settings.max_file_mb = pp.max_file_mb;
+        inner.status.profile = pp.name.to_string();
+        inner.status.profile_line = pp.status_line.to_string();
+        log(&mut inner, format!("Profile: {}", pp.status_line));
+        inner.settings.clone()
+    };
+    save_settings_file(&state, &settings);
+    if state.inner.lock().unwrap().status.running {
+        wake_worker(&state);
+    }
+    settings
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct L2Entry {
+    source: String,
+    copy_name: String,
+    size: u64,
+    mtime: u64,
+    staged_unix: u64,
+}
+
+fn l2_manifest_path(folder: &str) -> PathBuf {
+    Path::new(folder).join("turboram-l2-manifest.json")
+}
+fn load_l2_manifest(folder: &str) -> Vec<L2Entry> {
+    std::fs::read_to_string(l2_manifest_path(folder))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+fn source_mtime(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Stage hot files as read-only copies in the SSD L2 folder.
+/// Originals are never modified, moved or deleted. Copies whose
+/// source changed (size/mtime) are refreshed; the manifest lets the
+/// next start know the hot list instantly. NOTE: without a kernel
+/// driver, RAM preload must still read the ORIGINAL file so Windows
+/// caches the right pages — L2 speeds restart discovery and keeps a
+/// warm copy, it cannot intercept opens like PrimoCache/OpenWinCache.
+fn stage_l2(state: &AppState, settings: &Settings,
+            picked: &[cache_engine::FileCandidate]) {
+    if !settings.l2_enabled || settings.l2_folder.is_empty() {
+        return;
+    }
+    let folder = PathBuf::from(&settings.l2_folder);
+    if std::fs::create_dir_all(&folder).is_err() {
+        return;
+    }
+    let limit = (settings.l2_limit_gb.max(1.0) * 1073741824.0) as u64;
+    let mut manifest = load_l2_manifest(&settings.l2_folder);
+    let mut total: u64 = manifest.iter().map(|e| e.size).sum();
+    let mut staged = 0usize;
+    for file in picked {
+        if state.cancel.load(Ordering::Relaxed) { break; }
+        if file.size > limit { continue; }
+        let copy_name = l2_file_name(&file.path);
+        let copy_path = folder.join(&copy_name);
+        let mtime = source_mtime(&file.path);
+        let existing = manifest.iter().find(|e| e.copy_name == copy_name).cloned();
+        let copy_size = std::fs::metadata(&copy_path).map(|m| m.len()).unwrap_or(0);
+        if let Some(e) = &existing {
+            if l2_copy_valid(copy_size, e.size, e.mtime, mtime) {
+                continue; // already staged and still valid
+            }
+            total = total.saturating_sub(e.size);
+            manifest.retain(|x| x.copy_name != copy_name);
+        }
+        // Evict oldest staged copies until this file fits.
+        manifest.sort_by_key(|e| e.staged_unix);
+        while total + file.size > limit {
+            if let Some(old) = manifest.first().cloned() {
+                let _ = std::fs::remove_file(folder.join(&old.copy_name));
+                total = total.saturating_sub(old.size);
+                manifest.remove(0);
+            } else { break; }
+        }
+        if total + file.size > limit { continue; }
+        // Copy via temp name, then rename, so a crash never leaves a
+        // half copy that looks valid.
+        let tmp = folder.join(format!("{copy_name}.tmp"));
+        if std::fs::copy(&file.path, &tmp).is_ok()
+            && std::fs::rename(&tmp, &copy_path).is_ok() {
+            total += file.size;
+            staged += 1;
+            manifest.push(L2Entry {
+                source: file.path.to_string_lossy().to_string(),
+                copy_name, size: file.size, mtime, staged_unix: now_unix(),
+            });
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    if let Ok(json) = serde_json::to_string(&manifest) {
+        let _ = std::fs::write(l2_manifest_path(&settings.l2_folder), json);
+    }
+    let mut inner = state.inner.lock().unwrap();
+    inner.status.l2_files = manifest.len();
+    inner.status.l2_bytes = total;
+    inner.status.l2_status = format!(
+        "SSD L2 staging: {} files ({:.0} MB) copied read-only to {}. Originals untouched.",
+        manifest.len(), total as f64 / 1048576.0, settings.l2_folder);
+    if staged > 0 {
+        log(&mut inner, format!("SSD L2: staged {staged} new file(s) as read-only copies."));
+    }
+}
+
+#[tauri::command]
+fn clear_l2(state: State<AppState>) -> String {
+    let settings = state.inner.lock().unwrap().settings.clone();
+    if settings.l2_folder.is_empty() {
+        return "No SSD L2 folder chosen.".into();
+    }
+    let folder = PathBuf::from(&settings.l2_folder);
+    let manifest = load_l2_manifest(&settings.l2_folder);
+    let mut removed = 0usize;
+    for e in &manifest {
+        if std::fs::remove_file(folder.join(&e.copy_name)).is_ok() { removed += 1; }
+    }
+    let _ = std::fs::remove_file(l2_manifest_path(&settings.l2_folder));
+    let mut inner = state.inner.lock().unwrap();
+    inner.status.l2_files = 0;
+    inner.status.l2_bytes = 0;
+    inner.status.l2_status = "SSD L2 staging cleared. Original files were never touched.".into();
+    log(&mut inner, format!("SSD L2 cleared: {removed} copies removed."));
+    format!("Cleared {removed} staged copies. Original files untouched.")
 }
 
 #[tauri::command]
@@ -1188,9 +1433,10 @@ fn warm_once(state: &AppState, is_refresh: bool) {
         total_ram,
         effective_available(available_ram, own_pinned),
     );
+    let pp = profile_params(&settings.profile);
     let config = CacheConfig {
         limit_bytes: limit,
-        max_file_bytes: settings.max_file_mb * 1024 * 1024,
+        max_file_bytes: pp.max_file_mb * 1024 * 1024,
         ..CacheConfig::default()
     };
 
@@ -1254,8 +1500,26 @@ fn warm_once(state: &AppState, is_refresh: bool) {
             .find(|(root, _)| candidate.path.starts_with(Path::new(root)))
             .map(|(_, hdd)| *hdd)
             .unwrap_or(true);
-        candidate.score = smart_score(opens, last, candidate.size, now, is_hdd);
-        let reason = if rules.is_always_keep(&candidate.path) {
+        let (hour, dow) = local_hour_dow();
+        let affinity = entry.map(|e| time_affinity(&e.hours, &e.dow, hour, dow)).unwrap_or(0.0);
+        let (feedback, predicted) = {
+            let inner = state.inner.lock().unwrap();
+            (inner.feedback, inner.predicted.contains(&key))
+        };
+        candidate.score = blended_score(opens, last, candidate.size, now, is_hdd,
+                                        pp.lfu_weight, feedback)
+            * (1.0 + affinity * 0.5)
+            * if predicted { 2.0 } else { 1.0 }
+            * if pp.name == "media" && is_media_file(&candidate.path) { 1.8 } else { 1.0 }
+            * if pp.name == "gaming"
+                && matches!(candidate.path.extension().and_then(|e| e.to_str())
+                    .map(|e| e.to_lowercase()).as_deref(),
+                    Some("exe"|"dll"|"pak"|"dat"|"bin")) { 1.6 } else { 1.0 };
+        let reason = if predicted {
+            "AI predicted you will open this next".to_string()
+        } else if affinity > 0.3 {
+            format!("You usually open this around this time (opened {opens} time(s))")
+        } else if rules.is_always_keep(&candidate.path) {
             candidate.score += 1_000_000.0;
             "Always keep list".to_string()
         } else if opens > 0 {
@@ -1272,7 +1536,14 @@ fn warm_once(state: &AppState, is_refresh: bool) {
         reasons.insert(candidate.path.clone(), reason);
     }
     let history_known = usage.len();
-    let (picked, mut skipped) = select_with_skipped(candidates, limit);
+    // Duplicate contents take RAM only once.
+    let candidates = dedupe_candidates(candidates);
+    // Scan-resistant in Smart mode; Manual respects the user's choice.
+    let admission = if smart { pp.admission_opens } else { 0 };
+    let (mut picked, mut skipped) =
+        select_tiered(candidates, limit, admission, &|path| rules.is_always_keep(path));
+    // Load in folder order so the HDD head moves less.
+    sort_for_hdd(&mut picked);
     skipped.extend(excluded);
     {
         let mut inner = state.inner.lock().unwrap();
@@ -1357,6 +1628,8 @@ fn warm_once(state: &AppState, is_refresh: bool) {
     let started = std::time::Instant::now();
     let mut pinned: Vec<PinnedFile> = Vec::new();
     let mut fallback_paths: Vec<PathBuf> = Vec::new();
+    let mut partial_count = 0usize;
+    let mut partial_bytes = 0u64;
     for (i, file) in picked.iter().enumerate() {
         if state.cancel.load(Ordering::Relaxed) || !state.generation.is_current(generation) {
             break;
@@ -1396,6 +1669,19 @@ fn warm_once(state: &AppState, is_refresh: bool) {
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }
+        }
+        // Large media: partial cache (head read-ahead) instead of
+        // pinning gigabytes. Counted honestly as partial, not pinned.
+        if is_media_file(&file.path) && file.size > 256 * 1024 * 1024 {
+            let ranges = partial_ranges(file.size, pp.media_readahead_mb, None);
+            let read = warm_ranges(&file.path, &ranges, &state.cancel);
+            if read > 0 {
+                partial_count += 1;
+                partial_bytes += read;
+            }
+            let mut inner = state.inner.lock().unwrap();
+            inner.status.progress_done = i + 1;
+            continue;
         }
         match pin_file(&file.path, file.size) {
             Some(p) => pinned.push(p),
@@ -1446,8 +1732,10 @@ fn warm_once(state: &AppState, is_refresh: bool) {
     {
         let mut inner = state.inner.lock().unwrap();
         inner.status.busy = false;
+        inner.status.partial_files = partial_count;
         inner.status.cached_files =
-            pinned.len() + warm_report.as_ref().map(|r| r.files_done).unwrap_or(0);
+            pinned.len() + partial_count
+            + warm_report.as_ref().map(|r| r.files_done).unwrap_or(0);
         inner.status.cached_bytes = picked_bytes;
         inner.status.pinned_files = pinned.len();
         inner.status.pinned_bytes = pinned_bytes;
@@ -1506,6 +1794,8 @@ fn warm_once(state: &AppState, is_refresh: bool) {
             ),
         );
     }
+    // SSD L2 staging (read-only copies) after RAM preload.
+    stage_l2(state, &settings, &picked);
     // "Ready" notification.
     {
         let handle = state.inner.lock().unwrap().app_handle.clone();
@@ -2605,6 +2895,11 @@ pub fn run() {
             reasons: std::collections::HashMap::new(),
             usage: std::collections::HashMap::new(),
             app_handle: None,
+            sequence: SequenceModel::default(),
+            last_opened: None,
+            predicted: std::collections::HashSet::new(),
+            feedback: 0.0,
+            hit_stats: HitStats::default(),
         })),
         cancel: Arc::new(AtomicBool::new(false)),
         config_path: Arc::new(Mutex::new(None)),
@@ -2658,7 +2953,9 @@ pub fn run() {
             add_rule,
             remove_rule,
             restart_as_admin,
-            open_main_window
+            open_main_window,
+            set_profile,
+            clear_l2
         ])
         .setup(move |app| {
             setup_state.inner.lock().unwrap().app_handle = Some(app.handle().clone());
@@ -2678,29 +2975,22 @@ pub fn run() {
                         std::collections::HashMap<String, UsageEntrySer>,
                     >(&text)
                     {
-                        // Forget files not opened for 90 days.
-                        let records: Vec<UsageRecord> = usage
-                            .into_iter()
-                            .map(|(path, e)| UsageRecord {
-                                path: PathBuf::from(path),
-                                opens: e.opens,
-                                last_seen_unix: e.last_seen,
-                            })
-                            .collect();
-                        let kept = prune_usage(records, now_unix(), 90);
+                        // Forget files not opened for 90 days,
+                        // keeping hour/day learning for the rest.
+                        let cutoff = now_unix().saturating_sub(90 * 86_400);
                         let mut inner = setup_state.inner.lock().unwrap();
-                        inner.usage = kept
-                            .into_iter()
-                            .map(|r| {
-                                (
-                                    r.path.to_string_lossy().to_string(),
-                                    UsageEntrySer {
-                                        opens: r.opens,
-                                        last_seen: r.last_seen_unix,
-                                    },
-                                )
-                            })
+                        inner.usage = usage.into_iter()
+                            .filter(|(_, e)| e.last_seen >= cutoff)
                             .collect();
+                    }
+                }
+            }
+            // Load learned file sequence (Markov model).
+            if let Some(path) = setup_state.usage_path.lock().unwrap().clone() {
+                let seq_path = path.with_file_name("sequence.json");
+                if let Ok(text) = std::fs::read_to_string(&seq_path) {
+                    if let Ok(transitions) = serde_json::from_str(&text) {
+                        setup_state.inner.lock().unwrap().sequence.transitions = transitions;
                     }
                 }
             }
@@ -2714,7 +3004,7 @@ pub fn run() {
             }
             {
                 let mut inner = setup_state.inner.lock().unwrap();
-                log(&mut inner, "TurboRAM Cache v0.7.3 ready.");
+                log(&mut inner, "TurboRAM Cache v0.8.0 ready.");
             }
             // Honor --minimized (used by autostart): start in the tray.
             if std::env::args().any(|a| a == "--minimized") {
