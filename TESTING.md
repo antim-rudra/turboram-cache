@@ -1,4 +1,4 @@
-# Testing TurboRAM Cache v0.7.3 (simple steps)
+# Testing TurboRAM Cache v0.8.0 (simple steps)
 
 Do these clicks. Check the result each time.
 These tests run on your Windows PC. The maker cannot run Windows,
@@ -87,3 +87,18 @@ so your test is the real test.
   idle CPU must stay low.
 - Display scaling 150%: Home, Monitor, Settings and the tray
   panel must stay readable with nothing cut off.
+
+## v0.8.0 tests
+1. Home: switch Balanced / Gaming & Apps / Media & Video.
+   The profile line under the buttons must change each time.
+2. Smart insights: after opening files with cache ON (learning on),
+   the hit-rate line shows hits/misses; before that it says
+   "not measured yet". The AI line may predict a next file.
+3. Settings: turn on SSD L2 staging, pick an SSD folder, turn cache
+   ON. The L2 status shows staged copies. Check the folder: copies +
+   turboram-l2-manifest.json. Original files unchanged.
+   Click "Clear L2 copies" — copies disappear, originals stay.
+4. Copy a huge file once on the HDD. Your usual files should stay
+   in RAM (scan-resistant admission).
+5. Close the window (X). App stays in tray, CPU/GPU near zero.
+   Tray > Open brings it back.
